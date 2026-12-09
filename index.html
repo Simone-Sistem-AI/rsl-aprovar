@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>RSL Group · Aprovação</title>
+<style>
+  :root { --azul:#0b2545; --verde:#1b7f4b; --vermelho:#a4161a; --cinza:#5c6670; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system, "Helvetica Neue", Arial, sans-serif; background:#f4f6f8; color:#14202b; }
+  main { max-width:460px; margin:0 auto; padding:32px 20px 48px; }
+  h1 { font-size:20px; color:var(--azul); margin:0 0 4px; letter-spacing:.3px; }
+  .sub { color:var(--cinza); font-size:14px; margin:0 0 28px; }
+  .cartao { background:#fff; border-radius:16px; padding:22px; box-shadow:0 2px 10px rgba(11,37,69,.08); }
+  .rotulo { font-size:13px; color:var(--cinza); text-transform:uppercase; letter-spacing:.6px; }
+  .valor { font-size:22px; font-weight:600; margin:4px 0 18px; }
+  .codigo { font-family:ui-monospace, Menlo, monospace; font-size:40px; letter-spacing:8px; color:var(--azul); margin:6px 0 4px; }
+  button { width:100%; border:0; border-radius:14px; padding:18px; font-size:19px; font-weight:600; margin-top:14px; cursor:pointer; }
+  .sim { background:var(--verde); color:#fff; }
+  .nao { background:#fff; color:var(--vermelho); border:2px solid var(--vermelho); }
+  .azul { background:var(--azul); color:#fff; }
+  button:disabled { opacity:.5; }
+  .msg { margin-top:20px; font-size:16px; line-height:1.45; }
+  .ok { color:var(--verde); font-weight:600; }
+  .erro { color:var(--vermelho); font-weight:600; }
+  .nota { color:var(--cinza); font-size:13px; line-height:1.45; margin-top:22px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>RSL Group</h1>
+  <p class="sub" id="sub">Aprovação segura com Face ID</p>
+  <div class="cartao" id="cartao"><p class="msg">Carregando…</p></div>
+  <p class="nota">Esta página não guarda nenhum dado. A aprovação só vale com o Face ID da Simone no iPhone dela.</p>
+</main>
+<script>
+"use strict";
+// Parâmetros vêm depois do "#": o navegador nunca envia essa parte para o servidor da página.
+const P = new URLSearchParams(location.hash.slice(1));
+const cartao = document.getElementById("cartao");
+const RELAY = "https://ntfy.sh/";
+
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const fromB64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+const enc = (s) => new TextEncoder().encode(s);
+async function sha256hex(buf) {
+  const h = await crypto.subtle.digest("SHA-256", buf);
+  return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c])); }
+function mostrar(html) { cartao.innerHTML = html; }
+async function mandar(topico, corpo) {
+  const r = await fetch(RELAY + encodeURIComponent(topico), { method: "POST", body: JSON.stringify(corpo) });
+  if (!r.ok) throw new Error("o recado não chegou ao Mac (código " + r.status + ")");
+}
+
+async function cadastro() {
+  document.getElementById("sub").textContent = "Cadastro da sua chave (uma vez só)";
+  const t = P.get("t"), c = P.get("c");
+  if (!t || !c) return mostrar('<p class="msg erro">Link de cadastro incompleto. Peça um novo ao Bob.</p>');
+  mostrar('<p class="msg">Toque no botão e confirme com o seu Face ID. A chave fica guardada só no seu iPhone.</p>' +
+          '<button class="azul" id="b">Cadastrar com Face ID</button><div id="r"></div>');
+  document.getElementById("b").onclick = async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const cred = await navigator.credentials.create({ publicKey: {
+        rp: { id: location.hostname, name: "RSL Group" },
+        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: "Simone (RSL aprovação)", displayName: "Simone, RSL Group" },
+        challenge: fromB64u(c),
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+        authenticatorSelection: { residentKey: "required", userVerification: "required" },
+        attestation: "none", timeout: 120000 } });
+      const spki = cred.response.getPublicKey();
+      if (!spki) throw new Error("este navegador não entregou a chave pública");
+      const codigo = (await sha256hex(spki)).slice(0, 6).toUpperCase();
+      await mandar(t, { tipo: "cadastro", id: b64u(cred.rawId), spki: b64u(spki),
+                        cdj: b64u(cred.response.clientDataJSON) });
+      mostrar('<p class="rotulo">Código da sua chave</p><p class="codigo">' + codigo + '</p>' +
+              '<p class="msg ok">Chave cadastrada.</p><p class="msg">Diga ao Bob, no chat, se este código é igual ao que ele mostrar. Só depois disso a chave passa a valer.</p>');
+    } catch (e) {
+      ev.target.disabled = false;
+      document.getElementById("r").innerHTML = '<p class="msg erro">Não deu certo: ' + esc(e.message || e) + '</p>';
+    }
+  };
+}
+
+async function aprovar() {
+  const p = P.get("p"), k = P.get("k"), b = P.get("b"), t = P.get("t"), v = P.get("v") || "";
+  if (!/^A-\d{3,}$/.test(p || "") || !k || !/^[0-9a-f]{64}$/.test(b || "") || !t)
+    return mostrar('<p class="msg erro">Link de aprovação incompleto. Peça um novo ao Bob.</p>');
+  mostrar('<p class="rotulo">Pedido</p><p class="valor">' + esc(p) + '</p>' +
+          '<p class="rotulo">Código de conferência</p><p class="codigo">' + esc(k) + '</p>' +
+          '<p class="msg">Confira se é o mesmo código da mensagem que você leu. ' + (v ? 'Vale até ' + esc(v) + '.' : '') + '</p>' +
+          '<button class="sim" id="s">SIM, ENVIAR</button><button class="nao" id="n">NÃO ENVIAR</button><div id="r"></div>');
+  const decidir = async (decisao) => {
+    document.getElementById("s").disabled = document.getElementById("n").disabled = true;
+    try {
+      const desafio = enc("RSL|" + p + "|" + decisao + "|" + b);
+      const a = await navigator.credentials.get({ publicKey: {
+        rpId: location.hostname, challenge: desafio, userVerification: "required", timeout: 120000 } });
+      await mandar(t, { tipo: "decisao", pedido: p, decisao, id: b64u(a.rawId),
+                        ad: b64u(a.response.authenticatorData), cdj: b64u(a.response.clientDataJSON),
+                        sig: b64u(a.response.signature) });
+      mostrar(decisao === "SIM"
+        ? '<p class="msg ok">SIM registrado para ' + esc(p) + '.</p><p class="msg">O e-mail sai na próxima conferência (9h50, 14h ou 16h45). Você recebe o aviso de enviado.</p>'
+        : '<p class="msg ok">NÃO registrado para ' + esc(p) + '.</p><p class="msg">Nada será enviado.</p>');
+    } catch (e) {
+      document.getElementById("s").disabled = document.getElementById("n").disabled = false;
+      document.getElementById("r").innerHTML = '<p class="msg erro">Não deu certo: ' + esc(e.message || e) + '</p>';
+    }
+  };
+  document.getElementById("s").onclick = () => decidir("SIM");
+  document.getElementById("n").onclick = () => decidir("NAO");
+}
+
+if (!window.PublicKeyCredential) mostrar('<p class="msg erro">Abra este link no Safari do seu iPhone.</p>');
+else if (P.get("modo") === "cadastro") cadastro();
+else aprovar();
+</script>
+</body>
+</html>
