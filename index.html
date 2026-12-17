@@ -100,9 +100,17 @@ async function aprovar() {
       const desafio = enc("RSL|" + p + "|" + decisao + "|" + b);
       const a = await navigator.credentials.get({ publicKey: {
         rpId: location.hostname, challenge: desafio, userVerification: "required", timeout: 120000 } });
-      await mandar(t, { tipo: "decisao", pedido: p, decisao, id: b64u(a.rawId),
-                        ad: b64u(a.response.authenticatorData), cdj: b64u(a.response.clientDataJSON),
-                        sig: b64u(a.response.signature) });
+      const corpo = { tipo: "decisao", pedido: p, decisao, id: b64u(a.rawId),
+                      ad: b64u(a.response.authenticatorData), cdj: b64u(a.response.clientDataJSON),
+                      sig: b64u(a.response.signature) };
+      try { await mandar(t, corpo); }
+      catch (falha) {
+        // Há iPhones que bloqueiam o envio pela página, mas abrem o endereço direto: entrega com mais um toque.
+        const url = RELAY + encodeURIComponent(t) + "/publish?message=" + encodeURIComponent(JSON.stringify(corpo));
+        return mostrar('<p class="msg ok">Face ID confirmado.</p><p class="msg">Falta um toque para entregar a sua resposta (' +
+                       (decisao === "SIM" ? "SIM" : "NÃO") + ') ao Mac.</p><a href="' + esc(url) + '"><button class="azul">ENTREGAR RESPOSTA</button></a>' +
+                       '<p class="msg">Vai abrir uma página com um texto técnico. Isso quer dizer que foi entregue.</p>');
+      }
       mostrar(decisao === "SIM"
         ? '<p class="msg ok">SIM registrado para ' + esc(p) + '.</p><p class="msg">O e-mail sai na próxima conferência (9h50, 14h ou 16h45). Você recebe o aviso de enviado.</p>'
         : '<p class="msg ok">NÃO registrado para ' + esc(p) + '.</p><p class="msg">Nada será enviado.</p>');
