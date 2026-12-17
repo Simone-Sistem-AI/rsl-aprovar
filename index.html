@@ -40,7 +40,6 @@
 // Parâmetros vêm depois do "#": o navegador nunca envia essa parte para o servidor da página.
 const P = new URLSearchParams(location.hash.slice(1));
 const cartao = document.getElementById("cartao");
-const RELAY = "https://ntfy.sh/";
 
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const fromB64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), c => c.charCodeAt(0));
@@ -51,15 +50,22 @@ async function sha256hex(buf) {
 }
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c])); }
 function mostrar(html) { cartao.innerHTML = html; }
-async function mandar(topico, corpo) {
-  const r = await fetch(RELAY + encodeURIComponent(topico), { method: "POST", body: JSON.stringify(corpo) });
-  if (!r.ok) throw new Error("o recado não chegou ao Mac (código " + r.status + ")");
+// A resposta volta por um e-mail já preenchido: ela só toca em enviar. O Mac confere a assinatura.
+function linkResposta(destino, rotulo, corpo) {
+  const carga = "RSL1:" + b64u(enc(JSON.stringify(corpo))) + ":FIM";
+  return "mailto:" + encodeURIComponent(destino).replace("%40", "@") +
+         "?subject=" + encodeURIComponent("RSL-RESPOSTA " + rotulo) +
+         "&body=" + encodeURIComponent("Toque na seta azul para enviar. Não mude nada.\n\n" + carga);
+}
+function botaoResposta(destino, rotulo, corpo) {
+  return '<a href="' + esc(linkResposta(destino, rotulo, corpo)) + '"><button class="azul">ENVIAR RESPOSTA</button></a>' +
+         '<p class="msg">O e-mail abre já preenchido. Falta só tocar na seta azul de enviar.</p>';
 }
 
 async function cadastro() {
   document.getElementById("sub").textContent = "Cadastro da sua chave (uma vez só)";
-  const t = P.get("t"), c = P.get("c");
-  if (!t || !c) return mostrar('<p class="msg erro">Link de cadastro incompleto. Peça um novo ao Bob.</p>');
+  const m = P.get("m"), c = P.get("c");
+  if (!m || !c) return mostrar('<p class="msg erro">Link de cadastro incompleto. Peça um novo ao Bob.</p>');
   mostrar('<p class="msg">Toque no botão e confirme com o seu Face ID. A chave fica guardada só no seu iPhone.</p>' +
           '<button class="azul" id="b">Cadastrar com Face ID</button><div id="r"></div>');
   document.getElementById("b").onclick = async (ev) => {
@@ -75,10 +81,11 @@ async function cadastro() {
       const spki = cred.response.getPublicKey();
       if (!spki) throw new Error("este navegador não entregou a chave pública");
       const codigo = (await sha256hex(spki)).slice(0, 6).toUpperCase();
-      await mandar(t, { tipo: "cadastro", id: b64u(cred.rawId), spki: b64u(spki),
-                        cdj: b64u(cred.response.clientDataJSON) });
+      const corpo = { tipo: "cadastro", id: b64u(cred.rawId), spki: b64u(spki),
+                      cdj: b64u(cred.response.clientDataJSON) };
       mostrar('<p class="rotulo">Código da sua chave</p><p class="codigo">' + codigo + '</p>' +
-              '<p class="msg ok">Chave cadastrada.</p><p class="msg">Diga ao Bob, no chat, se este código é igual ao que ele mostrar. Só depois disso a chave passa a valer.</p>');
+              botaoResposta(m, "CADASTRO", corpo) +
+              '<p class="msg">Depois de enviar, diga ao Bob, no chat, se este código é igual ao que ele mostrar. Só depois disso a chave passa a valer.</p>');
     } catch (e) {
       ev.target.disabled = false;
       document.getElementById("r").innerHTML = '<p class="msg erro">Não deu certo: ' + esc(e.message || e) + '</p>';
@@ -87,8 +94,8 @@ async function cadastro() {
 }
 
 async function aprovar() {
-  const p = P.get("p"), k = P.get("k"), b = P.get("b"), t = P.get("t"), v = P.get("v") || "";
-  if (!/^A-\d{3,}$/.test(p || "") || !k || !/^[0-9a-f]{64}$/.test(b || "") || !t)
+  const p = P.get("p"), k = P.get("k"), b = P.get("b"), m = P.get("m"), v = P.get("v") || "";
+  if (!/^A-\d{3,}$/.test(p || "") || !k || !/^[0-9a-f]{64}$/.test(b || "") || !m)
     return mostrar('<p class="msg erro">Link de aprovação incompleto. Peça um novo ao Bob.</p>');
   mostrar('<p class="rotulo">Pedido</p><p class="valor">' + esc(p) + '</p>' +
           '<p class="rotulo">Código de conferência</p><p class="codigo">' + esc(k) + '</p>' +
@@ -103,17 +110,8 @@ async function aprovar() {
       const corpo = { tipo: "decisao", pedido: p, decisao, id: b64u(a.rawId),
                       ad: b64u(a.response.authenticatorData), cdj: b64u(a.response.clientDataJSON),
                       sig: b64u(a.response.signature) };
-      try { await mandar(t, corpo); }
-      catch (falha) {
-        // Há iPhones que bloqueiam o envio pela página, mas abrem o endereço direto: entrega com mais um toque.
-        const url = RELAY + encodeURIComponent(t) + "/publish?message=" + encodeURIComponent(JSON.stringify(corpo));
-        return mostrar('<p class="msg ok">Face ID confirmado.</p><p class="msg">Falta um toque para entregar a sua resposta (' +
-                       (decisao === "SIM" ? "SIM" : "NÃO") + ') ao Mac.</p><a href="' + esc(url) + '"><button class="azul">ENTREGAR RESPOSTA</button></a>' +
-                       '<p class="msg">Vai abrir uma página com um texto técnico. Isso quer dizer que foi entregue.</p>');
-      }
-      mostrar(decisao === "SIM"
-        ? '<p class="msg ok">SIM registrado para ' + esc(p) + '.</p><p class="msg">O e-mail sai na próxima conferência (9h50, 14h ou 16h45). Você recebe o aviso de enviado.</p>'
-        : '<p class="msg ok">NÃO registrado para ' + esc(p) + '.</p><p class="msg">Nada será enviado.</p>');
+      mostrar('<p class="msg ok">Face ID confirmado. Sua resposta: ' + (decisao === "SIM" ? "SIM" : "NÃO") +
+              ', pedido ' + esc(p) + '.</p>' + botaoResposta(m, p, corpo));
     } catch (e) {
       document.getElementById("s").disabled = document.getElementById("n").disabled = false;
       document.getElementById("r").innerHTML = '<p class="msg erro">Não deu certo: ' + esc(e.message || e) + '</p>';
